@@ -17,31 +17,31 @@ const run = promisify(execFile)
 const STATES: Record<string, State> = { working: 'working', permission: 'needs-you', done: 'done' }
 
 async function readTeam(orca: OrcaWorkerApi): Promise<Team> {
-  const [{ workspaces }, { agents, log, hours }] = await Promise.all([orca.host.call('workspace.list', { includeStatus: true }), readWork(orca)])
+  const { rows, agents, log, hours } = await readWork(orca)
   const team = new Map(MEMBERS.map((m) => [m.slug, m]))
   const bots = new Map<string, Bot>()
   await Promise.all(
-    workspaces.map(async (w) => {
-      const slug = w.kind === 'folder' ? BOT_HOME.exec(w.path)?.[1] : undefined
+    rows.map(async (w) => {
+      const slug = BOT_HOME.exec(w.path)?.[1]
       if (!slug) return
-      const own = STATES[w.status?.state ?? ''] ?? 'idle'
+      const own = STATES[w.status] ?? 'idle'
       const busy = agents.filter((a) => a.slug === slug && a.working)
       const workers = busy.filter((a) => !a.own).map((a) => a.title)
       // 워커에게 맡기고 기다리는 봇도 일하는 중이다.
       const state = own !== 'needs-you' && workers.length ? 'working' : own
       bots.set(slug, {
-        workspaceId: w.id,
+        workspaceId: w.worktreeId,
         slug,
-        name: w.name,
+        name: w.displayName,
         role: team.get(slug)?.role ?? '',
         state,
-        unread: w.status?.unread ?? false,
-        at: w.status?.lastActivityAt ?? null,
+        unread: w.unread ?? false,
+        at: w.lastActivityAt || null,
         avatar: await avatarOf(w.path, (team.get(slug) ?? LEAD).avatar),
         since: state === 'working' && busy.length ? startedAt(log, slug) : null,
         today: hours.get(slug) ?? 0,
         workers,
-        task: own === 'working' && !workers.length ? await currentTask(orca, w.id) : null
+        task: own === 'working' && !workers.length ? await currentTask(orca, w.worktreeId) : null
       })
     })
   )
@@ -110,34 +110,30 @@ async function ask(...args: string[]): Promise<any> {
   return JSON.parse(stdout).result
 }
 
-/** 이 컴퓨터와, 여기 연결해 둔 다른 컴퓨터의 봇과 워커. 꺼져 있는 컴퓨터는 건너뛴다. */
-export async function readAgents(): Promise<Agent[]> {
+/** 이 컴퓨터와, 여기 연결해 둔 다른 컴퓨터의 작업 공간. 꺼져 있는 컴퓨터는 건너뛴다. */
+export async function readRows(): Promise<any[]> {
   const { environments } = await ask('environment', 'list')
   const hosts = ['local', ...environments.map((e: { id: string }) => e.id)]
   const answers = await Promise.allSettled(hosts.map((host) => ask('worktree', 'ps', '--environment', host)))
-  const read = answers.flatMap((a) => (a.status === 'fulfilled' ? [teamAgents(a.value.worktrees)] : []))
-  if (!read.length) throw (answers[0] as PromiseRejectedResult).reason
-  return read.flat()
+  const rows = answers.flatMap((a) => (a.status === 'fulfilled' ? a.value.worktrees : []))
+  const failed = answers.find((a) => a.status === 'rejected')
+  // 봇이 하나도 없으면 빈 화면 대신 못 읽은 까닭을 보인다.
+  if (failed && !rows.some((w) => BOT_HOME.test(w.path))) throw failed.reason
+  return rows
 }
 
-type Work = { agents: Agent[]; log: Log; hours: Map<string, number> }
+type Work = { rows: any[]; agents: Agent[]; log: Log; hours: Map<string, number> }
 let last: Promise<unknown> = Promise.resolve()
 
 /** 지금 상태를 읽고 오늘 기록에 더한다. 기록이 서로 덮이지 않게 한 번에 하나씩 한다. */
 function readWork(orca: OrcaWorkerApi): Promise<Work> {
   const next = last.then(async () => {
+    const rows = await readRows()
+    const agents = teamAgents(rows)
     const now = Date.now()
-    const log = ((await orca.storage.get('log')) ?? {}) as Log
-    try {
-      const agents = await readAgents()
-      const updated = record(log, agents, now)
-      await orca.storage.set('log', updated)
-      return { agents, log: updated, hours: today(updated, now) }
-    } catch (error) {
-      // 읽지 못하면 봇 자신의 상태와 지금까지의 기록만 보여 준다.
-      orca.log(`상태를 읽지 못함: ${error}`)
-      return { agents: [], log, hours: today(log, now) }
-    }
+    const log = record(((await orca.storage.get('log')) ?? {}) as Log, agents, now)
+    await orca.storage.set('log', log)
+    return { rows, agents, log, hours: today(log, now) }
   })
   last = next.catch(() => {})
   return next

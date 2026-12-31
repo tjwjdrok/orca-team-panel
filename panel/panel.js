@@ -76,6 +76,7 @@ function draw({ lead, members }) {
   const grid = el('div', 'grid')
   grid.append(...members.map((b) => card(b, false, most)))
   parts.push(el('h2', '', '팀원'), grid)
+  if (!lead && !members.length) parts.splice(0, parts.length, el('p', 'muted', '봇이 없습니다. 다른 컴퓨터의 봇을 보려면 그 컴퓨터를 이 Orca에 연결해 주세요.'))
   $('team').replaceChildren(...parts)
 }
 
@@ -102,6 +103,6 @@ const soon = () => {
 }
 orca.on('agent.status.changed', soon)
 orca.on('workspace.changed', soon)
-// 지난 시간 표시와 끝난 워커를 맞춘다.
-setInterval(refresh, 60000)
+// 다른 컴퓨터의 봇은 바뀌어도 알림이 오지 않아 자주 다시 읽는다.
+setInterval(refresh, 15000)
 refresh()

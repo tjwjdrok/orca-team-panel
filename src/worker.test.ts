@@ -3,23 +3,42 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { record, startedAt, today } from './hours'
-import { agents, processes, workspaces } from './sample'
+import { agents, rows } from './sample'
 import * as main from './worker'
 
-test('총괄을 따로 두고, 일하는 봇과 확인이 필요한 봇을 위로 올리고, 봇이 아닌 작업 공간은 뺀다', async () => {
-  process.env.ORCA_CLI_COMMAND = '/usr/bin/false'
-  const host = mockHost({ results: { 'workspace.list': workspaces, 'agents.list': agents } })
-  const worker = await mountWorker(main, { host })
+/** 컴퓨터마다 정한 답을 주는 가짜 orca 명령. 답이 없는 컴퓨터는 꺼진 것으로 본다. */
+function fakeOrca(hosts: Record<string, object[]>, environments: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), 'team-panel-'))
+  const cli = join(dir, 'orca')
+  writeFileSync(join(dir, 'list.json'), JSON.stringify({ result: { environments: environments.map((id) => ({ id })) } }))
+  for (const [id, worktrees] of Object.entries(hosts)) writeFileSync(join(dir, `${id}.json`), JSON.stringify({ result: { worktrees } }))
+  writeFileSync(cli, `#!/bin/sh\n[ "$1" = environment ] && exec cat "${dir}/list.json"\nexec cat "${dir}/$4.json"\n`)
+  chmodSync(cli, 0o755)
+  process.env.ORCA_CLI_COMMAND = cli
+}
+
+test('연결된 컴퓨터의 봇을 보이고, 총괄을 따로 두고, 일하는 봇과 확인이 필요한 봇을 위로 올린다', async () => {
+  fakeOrca({ local: [], office: rows }, ['office', 'off'])
+  const worker = await mountWorker(main, { host: mockHost({ results: { 'agents.list': agents } }) })
   const team = await worker.request('team.get')
   assert.equal(team.lead?.name, '총괄 봇')
-  assert.deepEqual(team.members.map((b) => b.name), ['Architect', 'AI Main', 'PM', 'AI Sub', 'Backend', 'Frontend', 'DBA', 'QA', '다른 봇'])
+  assert.equal(team.lead?.workspaceId, 'folder:boss')
+  assert.deepEqual(team.members.map((b) => b.name), ['PM', 'Architect', 'AI Main', 'AI Sub', 'Backend', 'Frontend', 'DBA', 'QA', '다른 봇'])
   assert.equal(team.members[0].task, '설계 검토')
-  assert.equal(team.members[1].state, 'needs-you')
+  assert.deepEqual(team.members[1].workers, ['구조 진단', '사례 추적'])
+  assert.equal(team.members[2].state, 'needs-you')
   await worker.deactivate()
 })
 
+test('봇이 하나도 없는데 못 읽은 컴퓨터가 있으면 까닭을 알린다', async () => {
+  fakeOrca({ local: [] }, ['off'])
+  await assert.rejects(main.readRows())
+  fakeOrca({ local: [] }, [])
+  assert.deepEqual(await main.readRows(), [])
+})
+
 test('도는 워커를 맡긴 봇에 붙인다', () => {
-  const working = main.teamAgents(processes).filter((a) => a.working)
+  const working = main.teamAgents(rows).filter((a) => a.working)
   assert.deepEqual(working.map((a) => [a.slug, a.own, a.since, a.title]), [
     ['pm', true, 7, '코드 작업'], ['architect', false, 5, '구조 진단'], ['architect', false, 6, '사례 추적']
   ])
@@ -42,20 +61,4 @@ test('오늘 일한 시간은 겹치면 한 번만, 어제 몫은 빼고, 끝난
   const resumed = record(log, [agent('a', true, min(76))], min(80))
   assert.equal(startedAt(resumed, 'pm'), min(70))
   assert.deepEqual(record(log, [], min(24 * 60 + 90)), {})
-})
-
-test('연결된 다른 컴퓨터의 봇도 읽고, 꺼져 있는 컴퓨터는 건너뛴다', async () => {
-  const cli = join(mkdtempSync(join(tmpdir(), 'team-panel-')), 'orca')
-  const away = JSON.stringify({ result: { worktrees: processes } })
-  writeFileSync(cli, `#!/bin/sh
-case "$*" in
-  "environment list --json") echo '{"result":{"environments":[{"id":"office"},{"id":"off"}]}}' ;;
-  *"--environment local --json") echo '{"result":{"worktrees":[]}}' ;;
-  *"--environment office --json") echo '${away}' ;;
-  *) exit 1 ;;
-esac
-`)
-  chmodSync(cli, 0o755)
-  process.env.ORCA_CLI_COMMAND = cli
-  assert.deepEqual(await main.readAgents(), main.teamAgents(processes))
 })

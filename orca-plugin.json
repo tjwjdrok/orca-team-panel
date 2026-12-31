@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "team-panel",
   "name": "팀",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "총괄 봇과 팀 봇의 상태를 한눈에 보여 주고, 누르면 그 봇을 연다.",
   "engines": { "orca": ">=1.4.326" },
   "execution": "trusted-worker",
