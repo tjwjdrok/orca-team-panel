@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 2,
+  "id": "team-panel",
+  "name": "팀",
+  "version": "0.2.0",
+  "description": "총괄 봇과 팀 봇의 상태를 한눈에 보여 주고, 누르면 그 봇을 연다.",
+  "engines": { "orca": ">=1.4.326" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "events": [{ "on": "agent.status.changed" }],
+    "panels": [
+      { "id": "team", "title": "팀", "icon": "bot", "entry": "panel/index.html" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "workspace:write" },
+    { "kind": "storage:own" }
+  ]
+}
