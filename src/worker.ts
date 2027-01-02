@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { type Agent, type Log, record, startedAt, today } from './hours'
+import { modelOf } from './model'
 import type { Bot, State, Team } from './protocol'
-import { LEAD, MEMBERS } from './team'
+import { GROUPS, LEAD } from './team'
 
 const BOT_HOME = /[\\/]\.orca[\\/]bots[\\/]([^\\/]+)[\\/]?$/
 // Orca 앱의 자원 폴더. 앱이 알려 주지 않으면 기본 설치 위치로 본다.
@@ -18,8 +19,13 @@ const STATES: Record<string, State> = { working: 'working', permission: 'needs-y
 
 async function readTeam(orca: OrcaWorkerApi): Promise<Team> {
   const { rows, agents, log, hours } = await readWork(orca)
-  const team = new Map(MEMBERS.map((m) => [m.slug, m]))
+  const team = new Map(GROUPS.flatMap((group) => group.members.map((member) => [member.slug, member] as const)))
   const bots = new Map<string, Bot>()
+  // 총괄은 목록에 없는 봇이다. 나중에 봇이 늘어도 바뀌지 않게 처음 찾은 봇을 적어 둔다.
+  const unlisted = rows.flatMap((w) => BOT_HOME.exec(w.path)?.[1] ?? []).filter((slug) => !team.has(slug))
+  const saved = String(await orca.storage.get('lead'))
+  const leadSlug = unlisted.includes(saved) ? saved : unlisted[0]
+  if (leadSlug && leadSlug !== saved) await orca.storage.set('lead', leadSlug)
   await Promise.all(
     rows.map(async (w) => {
       const slug = BOT_HOME.exec(w.path)?.[1]
@@ -29,15 +35,20 @@ async function readTeam(orca: OrcaWorkerApi): Promise<Team> {
       const workers = busy.filter((a) => !a.own).map((a) => a.title)
       // 워커에게 맡기고 기다리는 봇도 일하는 중이다.
       const state = own !== 'needs-you' && workers.length ? 'working' : own
+      const configured = team.get(slug)
+      const profile = slug === leadSlug ? LEAD : configured
+      const settings = await readFile(join(w.path, 'bot.json'), 'utf8').then(JSON.parse).catch(() => null)
       bots.set(slug, {
         workspaceId: w.worktreeId,
         slug,
         name: w.displayName,
-        role: team.get(slug)?.role ?? '',
+        role: profile?.role ?? '',
+        parent: configured?.parent ?? null,
         state,
         unread: w.unread ?? false,
         at: w.lastActivityAt || null,
-        avatar: await avatarOf(w.path, (team.get(slug) ?? LEAD).avatar),
+        model: settings ? await modelOf(w.path, settings.agent) : '',
+        avatar: await avatarOf(settings?.avatar, profile?.slug ?? slug, profile?.avatar ?? LEAD.avatar),
         since: state === 'working' && busy.length ? startedAt(log, slug) : null,
         today: hours.get(slug) ?? 0,
         workers,
@@ -45,28 +56,28 @@ async function readTeam(orca: OrcaWorkerApi): Promise<Team> {
       })
     })
   )
-  const pick = (slug: string) => {
-    const bot = bots.get(slug)
-    bots.delete(slug)
-    return bot ? [bot] : []
-  }
-  const listed = MEMBERS.flatMap((m) => pick(m.slug))
-  // 총괄은 목록에 없는 봇이다. 나중에 봇이 늘어도 바뀌지 않게 처음 찾은 봇을 적어 둔다.
-  const saved = await orca.storage.get('lead')
-  const found = bots.get(String(saved)) ?? [...bots.values()][0]
-  if (found && found.slug !== saved) await orca.storage.set('lead', found.slug)
-  const lead = found ? { ...pick(found.slug)[0], role: LEAD.role } : null
-  const members = [...listed, ...bots.values()]
-  // 일하는 봇, 확인이 필요한 봇, 나머지 차례. 같은 상태끼리는 정한 순서를 지킨다.
-  const rank = (b: Bot) => (b.state === 'working' ? 0 : b.state === 'needs-you' ? 1 : 2)
-  return { lead, members: members.sort((a, b) => rank(a) - rank(b)) }
+  const lead = bots.get(leadSlug) ?? null
+  bots.delete(leadSlug)
+  const groups = GROUPS.map(({ title, members }) => ({
+    title,
+    members: members.flatMap(({ slug }) => {
+      const bot = bots.get(slug)
+      bots.delete(slug)
+      return bot ? [bot] : []
+    })
+  }))
+  const others = [...bots.values()].sort((a, b) => a.slug.localeCompare(b.slug))
+  if (others.length) groups.push({ title: '그 밖', members: others })
+  return { lead, groups }
 }
 
-/** 봇이 고른 기본 그림. 다른 컴퓨터의 봇은 설정을 읽을 수 없어 목록에 적힌 그림을 쓴다. */
-async function avatarOf(home: string, listed: string): Promise<string | null> {
-  const chosen = await readFile(join(home, 'bot.json'), 'utf8').then((text) => String(JSON.parse(text).avatar), () => `mascot:${listed}`)
-  const id = /^mascot:([A-Z][0-9])$/.exec(chosen)?.[1]
-  return id ? picture(id) : null
+/** 주인이 올린 사진, 팀 사진, 기본 그림 차례로 쓴다. */
+async function avatarOf(chosen: unknown, slug: string, listed: string): Promise<string | null> {
+  if (typeof chosen === 'string' && chosen.startsWith('data:image/')) return chosen
+  const photo = await readFile(new URL(`../faces/${encodeURIComponent(slug)}.jpg`, import.meta.url)).catch(() => null)
+  if (photo) return `data:image/jpeg;base64,${photo.toString('base64')}`
+  const mascot = typeof chosen === 'string' ? /^mascot:([A-Z][0-9])$/.exec(chosen)?.[1] : null
+  return picture(mascot ?? listed)
 }
 
 const pictures = new Map<string, string>()

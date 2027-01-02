@@ -1,8 +1,9 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { record, startedAt, today } from './hours'
+import { label } from './model'
 import { agents, rows } from './sample'
 import * as main from './worker'
 
@@ -17,17 +18,49 @@ function fakeOrca(hosts: Record<string, object[]>, environments: string[]) {
   process.env.ORCA_CLI_COMMAND = cli
 }
 
-test('연결된 컴퓨터의 봇을 보이고, 총괄을 따로 두고, 일하는 봇과 확인이 필요한 봇을 위로 올린다', async () => {
+test('연결된 컴퓨터의 봇을 보이고, 상태와 무관하게 정해진 팀과 차례에 배치한다', async () => {
   fakeOrca({ local: [], office: rows }, ['office', 'off'])
   const worker = await mountWorker(main, { host: mockHost({ results: { 'agents.list': agents } }) })
   const team = await worker.request('team.get')
   assert.equal(team.lead?.name, '총괄 봇')
   assert.equal(team.lead?.workspaceId, 'folder:boss')
-  assert.deepEqual(team.members.map((b) => b.name), ['PM', 'Architect', 'AI Main', 'AI Sub', 'Backend', 'Frontend', 'DBA', 'QA', '다른 봇'])
-  assert.equal(team.members[0].task, '설계 검토')
-  assert.deepEqual(team.members[1].workers, ['구조 진단', '사례 추적'])
-  assert.equal(team.members[2].state, 'needs-you')
+  assert.deepEqual(team.groups.map(({ title, members }) => [title, members.map((bot) => bot.name)]), [
+    ['기획·설계', ['PM', 'Architect']], ['AI 개발', ['AI Main', 'AI Sub', 'AI Expert']],
+    ['서비스 개발', ['Backend', 'Frontend', 'DBA']], ['검증', ['QA']],
+    ['지원', ['Junior Codex']], ['그 밖', ['다른 봇']]
+  ])
+  const [planning, ai] = team.groups
+  assert.equal(planning.members[0].task, '설계 검토')
+  assert.deepEqual(planning.members[1].workers, ['구조 진단', '사례 추적'])
+  assert.equal(ai.members[0].state, 'needs-you')
+  assert.equal(ai.members[2].parent, ai.members[0].slug)
   await worker.deactivate()
+})
+
+test('업로드한 사진을 기본 팀 사진보다 먼저 쓴다', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'team-portrait-'))
+  const home = join(dir, '.orca', 'bots', 'pm')
+  const row = { ...rows.find((entry) => entry.worktreeId === 'folder:pm'), path: home }
+  const uploaded = 'data:image/png;base64,dGVzdA=='
+  fakeOrca({ local: [row] }, [])
+  mkdirSync(home, { recursive: true })
+  const worker = await mountWorker(main)
+  try {
+    writeFileSync(join(home, 'bot.json'), JSON.stringify({ avatar: uploaded }))
+    assert.equal((await worker.request('team.get')).groups[0].members[0].avatar, uploaded)
+    writeFileSync(join(home, 'bot.json'), JSON.stringify({ avatar: 'mascot:F1' }))
+    assert.ok((await worker.request('team.get')).groups[0].members[0].avatar?.startsWith('data:image/jpeg;base64,'))
+  } finally {
+    await worker.deactivate()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('모델 id를 읽기 쉬운 이름으로 쓴다', () => {
+  assert.equal(label({ model: 'claude-opus-5-6', effort: 'high' }), 'Opus 5.6 · high')
+  assert.equal(label({ model: 'claude-haiku-4-5-20251001' }), 'Haiku 4.5')
+  assert.equal(label({ model: 'gpt-6.2-sol', effort: 'medium' }), 'GPT-6.2 Sol · medium')
+  assert.equal(label({ model: 'new-model' }), 'new-model')
 })
 
 test('봇이 하나도 없는데 못 읽은 컴퓨터가 있으면 까닭을 알린다', async () => {

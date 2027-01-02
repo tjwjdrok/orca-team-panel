@@ -34,8 +34,7 @@ function stateLine(bot) {
 }
 
 function card(bot, lead, most) {
-  const wide = lead || bot.state === 'working'
-  const node = el('button', `card ${bot.state}${wide ? ' wide' : ''}${lead ? ' lead' : ''}`)
+  const node = el('button', `card ${bot.state}${lead ? ' lead' : ''}`)
   const face = el('span', 'face')
   if (bot.avatar) {
     const img = el('img')
@@ -47,14 +46,20 @@ function card(bot, lead, most) {
   const ring = el('span', 'ring')
   ring.append(face)
   const text = el('span', 'text')
-  text.append(el('div', 'name', bot.name), ...(bot.workers.length ? bot.workers : [bot.task || bot.role]).map((t) => el('div', 'line muted', t)))
-  text.append(el('div', 'state muted', stateLine(bot)))
+  const work = bot.workers.join(' · ') || bot.task || bot.role
+  const name = el('span', 'name', bot.name)
+  const model = el('span', 'model muted', bot.model)
+  const line = el('span', 'line muted', work)
+  const state = el('span', 'state muted', stateLine(bot))
+  for (const item of [name, model, line, state]) item.title = item.textContent
+  const time = el('span', 'time')
   if (bot.today >= 60000) {
-    const bar = el('div', 'bar')
+    const bar = el('span', 'bar')
     bar.append(el('i'))
     bar.firstChild.style.width = `${(bot.today / most) * 100}%`
-    text.append(el('div', 'today muted', `오늘 ${length(bot.today)}`), bar)
+    time.append(el('span', 'today muted', `오늘 ${length(bot.today)}`), bar)
   }
+  text.append(name, model, line, state, time)
   node.append(ring, text)
   if (bot.unread) {
     const dot = el('span', 'dot')
@@ -65,19 +70,50 @@ function card(bot, lead, most) {
   return node
 }
 
-function draw({ lead, members }) {
-  const working = members.filter((b) => b.state === 'working').length
-  const workers = [lead, ...members].reduce((n, b) => n + (b?.workers.length ?? 0), 0)
+function branch(members, most) {
+  const ids = new Set(members.map((bot) => bot.slug))
+  const children = (slug) => members.filter((bot) => bot.parent === slug)
+  function grid(bots) {
+    const row = el('div', 'grid')
+    for (const bot of bots) {
+      const below = children(bot.slug)
+      const tile = card(bot, below.length > 0, most)
+      if (!below.length) {
+        row.append(tile)
+        continue
+      }
+      const subtree = el('div', 'subtree')
+      const reports = grid(below)
+      reports.classList.add('reports')
+      subtree.append(tile, reports)
+      row.append(subtree)
+    }
+    return row
+  }
+  return grid(members.filter((bot) => !ids.has(bot.parent)))
+}
+
+function draw({ lead, groups }) {
+  const members = groups.flatMap((group) => group.members)
+  const bots = lead ? [lead, ...members] : members
+  if (!bots.length) {
+    $('count').textContent = ''
+    $('team').replaceChildren(el('p', 'muted', '봇이 없습니다. 다른 컴퓨터의 봇을 보려면 그 컴퓨터를 이 Orca에 연결해 주세요.'))
+    return
+  }
+  const working = bots.filter((bot) => bot.state === 'working').length
+  const workers = bots.reduce((n, bot) => n + bot.workers.length, 0)
   $('count').textContent = `봇 ${working}명 · 워커 ${workers}명 일하는 중`
-  // 막대는 오늘 가장 오래 일한 팀원을 꽉 찬 것으로 본다.
-  const most = Math.max(...members.map((b) => b.today))
-  const parts = []
-  if (lead) parts.push(card(lead, true, Math.max(most, lead.today)))
-  const grid = el('div', 'grid')
-  grid.append(...members.map((b) => card(b, false, most)))
-  parts.push(el('h2', '', '팀원'), grid)
-  if (!lead && !members.length) parts.splice(0, parts.length, el('p', 'muted', '봇이 없습니다. 다른 컴퓨터의 봇을 보려면 그 컴퓨터를 이 Orca에 연결해 주세요.'))
-  $('team').replaceChildren(...parts)
+  const most = Math.max(...bots.map((bot) => bot.today))
+  const tree = el('div', lead ? 'groups connected' : 'groups')
+  for (const { title, members } of groups) {
+    const group = el('section', 'group')
+    const heading = el('h2', '', title)
+    group.append(heading)
+    if (members.length) group.append(branch(members, most))
+    tree.append(group)
+  }
+  $('team').replaceChildren(...(lead ? [card(lead, true, most), tree] : [tree]))
 }
 
 async function attempt(action, failure) {

@@ -8,7 +8,8 @@ export const rows = [
   row('backend', 'Backend', 'done'), row('ai-sub', 'AI Sub', 'done'), row('ai-main', 'AI Main', 'permission'),
   row('architect', 'Architect', 'done', [{ paneKey: 'a', parentPaneKey: null, state: 'done', stateStartedAt: 9 }]),
   row('pm', 'PM', 'working', [{ paneKey: 'p', parentPaneKey: null, state: 'working', stateStartedAt: 7 }]),
-  row('boss', '총괄 봇', 'working'), row('other', '다른 봇', 'done'),
+  row('boss', '총괄 봇', 'working'), row('other', '다른 봇', 'working'),
+  row('ai-expert', 'AI Expert', 'working'), row('junior-codex', 'Junior Codex', 'inactive'),
   { worktreeId: 'w1', displayName: '코드 작업', path: '/home/me/code', status: 'working', agents: [
     { paneKey: 'w', parentPaneKey: 'a', state: 'working', stateStartedAt: 5, taskTitle: '구조 진단' },
     { paneKey: 'x', parentPaneKey: 'w', state: 'working', stateStartedAt: 6, taskTitle: '사례 추적' },

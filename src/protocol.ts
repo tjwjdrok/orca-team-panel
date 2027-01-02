@@ -5,6 +5,8 @@ export type Bot = {
   slug: string
   name: string
   role: string
+  parent: string | null
+  model?: string
   state: State
   unread: boolean
   /** 마지막으로 움직인 때(ms). 모르면 null. */
@@ -20,7 +22,7 @@ export type Bot = {
   /** 봇이 직접 하는 일의 제목. 없으면 null. */
   task: string | null
 }
-export type Team = { lead: Bot | null; members: Bot[] }
+export type Team = { lead: Bot | null; groups: { title: string; members: Bot[] }[] }
 
 declare module 'orca' {
   interface PluginRequests {
